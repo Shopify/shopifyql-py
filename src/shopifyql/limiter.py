@@ -10,7 +10,8 @@ class FixedWindowConfig:
 
 
 class FixedWindowRateLimiter:
-    """Thread-safe fixed-window limiter.
+    """
+    Thread-safe fixed-window limiter.
 
     Aligns windows to epoch boundaries: floor(now / window_seconds) * window_seconds.
     """

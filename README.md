@@ -26,7 +26,9 @@ See the [template repository](https://github.com/Shopify/shopify-app-notebooks-t
 ## Requirements
 
 - Python 3.11+
-- A Shopify `shop` (e.g., `your-shop-name`) and an Admin API access token with access to the `read_reports` scope.
+- A Shopify `shop` (e.g., `your-shop-name`, or `your-shop-name.myshopify.com`) and an Admin API access token with `read_reports, read_analytics` scopes.
+  - The client accepts a shop name of letters, digits and hyphens (1 to 60 characters, starting with a letter or digit; it lowercases the name), with or without the `.myshopify.com` suffix. It raises `ValueError` for anything else.
+  - The client sends your access token to this shop only. Take the shop from trusted configuration, not from a request or a query string.
 
 ## Installation
 
@@ -58,7 +60,7 @@ Using uv for local development of this repo:
 
 ```bash
 uv venv
-uv sync --group dev
+uv sync --group test --group lint
 ```
 
 ## Quick start
@@ -70,7 +72,7 @@ from shopifyql import ShopifyQLClient
 
 client = ShopifyQLClient(shop="your-shop", access_token="shpat_...")
 
-records = client.query("FROM sales SHOW total_sales SINCE 2025-01-01 UNTIL 2025-12-31")
+records = client.query("FROM sales SHOW total_sales SINCE 2025-01-01 UNTIL 2025-01-31")
 print(records[:2])  # e.g., [{"total_sales": 123.45}, {"total_sales": 67.89}]
 ```
 
@@ -120,8 +122,11 @@ df = client.query_pandas("FROM sales SHOW total_sales SINCE -7d")
 ```
 
 ### Steps for oauth
-- Requires read_reports access scope. Also: Level 2 access to Customer data including name, address, phone, and email fields. Please refer to https://shopify.dev/docs/apps/launch/protected-customer-data. Scopes caan be modified in your app version settings: https://dev.shopify.com/dashboard/ -> Your App -> Versions -> Create a version
+
+- Scopes required are `read_reports,read_analytics` scopes can be modified in your app version settings: https://dev.shopify.com/dashboard/ -> Your App -> Versions -> Create a version
 - A valid redirect_uri is needed for this oauth flow to work, please use `http://localhost:4545/callback`
+- Each run sends a random `state` and accepts only the callback that returns it. The helper stops waiting after 300 seconds (`authenticate(timeout=...)`) and returns `None`.
+- The token exchange does not follow a redirect. The helper logs a redirect, or any other answer that is not HTTP 200, and returns `None`.
 - You can only receive scopes that are enabled in your app settings, if you need more you will want to submit a new app version.
 - If your browser lands on `admin.shopify.com/.../oauth/authorize` and the helper never returns to `http://localhost:4545/callback`, your app’s Redirect URLs probably don’t include the exact `redirect_uri`. Add `http://localhost:4545/callback` (or the port you pass, configurable in from_oauth) to App setup → Redirect URLs, then try again. The `redirect_uri` must match exactly.
 - After auth, you can confirm what the scopes are currently available with:
@@ -159,7 +164,7 @@ class MyResult(ShopifyQLResult):
     @classmethod
     def from_table_data(cls, table_data: dict[str, Any]) -> Any:
         # Transform the ShopifyQL tableData into your preferred structure
-        return {c["name"]: [row[i] for i, _ in enumerate(table_data["columns"])] for i, c in enumerate(table_data["columns"])}
+        return {c["name"]: [row[c["name"]] for row in table_data["rows"]] for c in table_data["columns"]}
 
 client = ShopifyQLClient(shop="your-shop", access_token="shpat_...")
 custom = client.query("from sales show total_sales", result_class=MyResult)
@@ -174,9 +179,13 @@ The client will:
 
 You may see:
 
+- `ValueError` whose message starts with `Invalid Shopify shop` when the constructor, `from_oauth` or the OAuth helper gets a `shop` that is not a valid shop name or myshopify.com host. Nothing is sent.
+- `ValueError` whose message starts with `Shopify answered with HTTP` when Shopify answers with a redirect (HTTP 301, 302, 303, 307 or 308). The client never follows a redirect, because the request carries your access token. This is not retried. Check the shop name.
 - `requests.exceptions.HTTPError` for non-2xx HTTP responses (after retries as applicable).
 - `requests.exceptions.RequestException` for network errors (after retries).
-- `ValueError("No valid table data found in response")` when the ShopifyQL response is malformed.
+- `ValueError` whose message starts with `ShopifyQLClient errors:` when the GraphQL response contains top-level `errors`; the error messages follow, one per line. This is not retried.
+- `ValueError` whose message starts with `Server returned no valid table data` when the response has no `tableData` columns. The client requests `parseErrors` but does not read them, so they are not part of this message. Before raising, it makes one more request to log the app's current scopes as a warning.
+- `ValueError` whose message starts with `Empty response from ShopifyQL API` when the decoded JSON response is an empty object (`{}`). The message lists the app's current scopes, fetched with one more request. A zero-byte or other non-JSON body instead raises `requests.exceptions.JSONDecodeError` (a `RequestException`), which is retried like other request errors and makes no scopes request.
 
 ## Configuration
 
@@ -185,7 +194,7 @@ You may see:
 - Retries: defaults to `max_retries=3` with exponential backoff and jitter.
 - Rate limiting: `FixedWindowConfig(window_seconds=60, max_requests=1000)` by default; override via `rate_limit_config`.
 - Connections: when used as a context manager, the client reuses a per-thread `requests.Session` (keep-alive); outside a context it uses ephemeral sessions.
-- Connection pool: `pool_maxsize=10` by default.
+- Connection pool: the constructor accepts `pool_maxsize` (default `10`) but does not apply it yet, so every session uses requests' default pool of 10 connections per host whatever value you pass.
 
 ## Development
 
@@ -193,6 +202,8 @@ Clone and develop with uv or pip:
 
 ```bash
 uv venv
-uv sync --group=dev
-pytest -q
+uv sync --group test --group lint
+uv run pytest -q
 ```
+
+See `CONTRIBUTING.md` for the pip equivalent and the lint commands.
