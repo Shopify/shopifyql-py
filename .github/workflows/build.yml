@@ -1,0 +1,29 @@
+name: Build distributions
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+
+      - name: Build package with release constraints
+        run: uv build --build-constraints build-constraints.txt --require-hashes
+
+      - name: Validate distribution metadata
+        # Match the validator versions bundled with the pinned PyPI publish action.
+        run: uvx --with packaging==26.2 twine==7.0.0 check --strict dist/*
