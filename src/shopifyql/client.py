@@ -8,10 +8,13 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
+from ._shop import normalize_shop
 from .limiter import FixedWindowConfig, FixedWindowRateLimiter
 from .results import ShopifyQLRecordsResult, ShopifyQLResult
 
 logger = logging.getLogger(__name__)
+
+REDIRECT_STATUS_CODES = (301, 302, 303, 307, 308)
 
 if TYPE_CHECKING:
     import pandas as pd  # noqa: F401
@@ -23,9 +26,12 @@ class ShopifyQLClient:
     A tiny client for interacting with the Shopify GraphQL API.
 
     Args:
-        shop: Shopify shop name
+        shop: Shopify shop name, or its ``*.myshopify.com`` host
         access_token: Shopify access token
         version: Shopify API version
+
+    Raises:
+        ValueError: If ``shop`` is not a valid shop name or myshopify.com host
     """
 
     DEFAULT_VERSION: str = "2025-10"
@@ -43,7 +49,7 @@ class ShopifyQLClient:
         """
         Create a ShopifyQLClient from OAuth authentication.
         Args:
-            shop: Shopify shop name
+            shop: Shopify shop name, or its ``*.myshopify.com`` host
             key: Shopify API key
             secret: Shopify API secret
             version: Shopify API version
@@ -67,7 +73,7 @@ class ShopifyQLClient:
         connect_timeout: int = 10,
         pool_maxsize: int = 10,
     ) -> None:
-        self._shop = shop
+        self._shop = normalize_shop(shop)
         self._access_token = access_token
         self._api_version = version or self.DEFAULT_VERSION
         self._local = threading.local()
@@ -154,7 +160,7 @@ class ShopifyQLClient:
         Raises:
             requests.exceptions.HTTPError: If the response is not 200 OK
             requests.exceptions.RequestException: If the request fails
-            ValueError: If the response is not valid JSON
+            ValueError: If the response is not valid JSON, or is a redirect
         """
 
         headers = {
@@ -183,7 +189,15 @@ class ShopifyQLClient:
                         headers=headers,
                         json=payload,
                         timeout=self._connect_timeout,
+                        allow_redirects=False,
                     )
+                    if response.status_code in REDIRECT_STATUS_CODES:
+                        raise ValueError(
+                            f"Shopify answered with HTTP {response.status_code} redirect to "
+                            f"{response.headers.get('Location')!r}. The SDK does not follow "
+                            "redirects, because they would carry the access token to another "
+                            "host. Check the shop name."
+                        )
                     response.raise_for_status()
                     json_response = response.json()
                     return self._validate_errors(json_response)

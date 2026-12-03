@@ -40,7 +40,9 @@ def test_context_manager_creates_and_closes_session():
 
 
 @patch("shopifyql.client.requests.Session")
-def test_graphql_inline_uses_requests_post(session_cls: MagicMock, client):
+def test_graphql_outside_context_uses_a_short_lived_session(
+    session_cls: MagicMock, client
+):
     session = session_cls.return_value.__enter__.return_value
     resp = session.post.return_value
     resp.json.return_value = {"data": {"ok": True}}
@@ -126,6 +128,33 @@ def test_threaded_usage_creates_session_per_thread():
 
 
 @patch("shopifyql.client.requests.Session")
+def test_get_current_scopes_queries_app_installation_access_scopes(
+    session_cls: MagicMock,
+):
+    session = session_cls.return_value
+    resp = session.post.return_value
+    resp.raise_for_status.return_value = None
+    resp.json.return_value = {
+        "data": {
+            "currentAppInstallation": {
+                "accessScopes": [
+                    {"handle": "read_analytics"},
+                    {"handle": "read_customers"},
+                ],
+            },
+        },
+    }
+
+    c = ShopifyQLClient(shop="s", access_token="t")
+    with c:
+        assert c.get_current_scopes() == ["read_analytics", "read_customers"]
+
+    sent_query = session.post.call_args.kwargs["json"]["query"]
+    assert "accessScopes" in sent_query
+    assert "allowedRestrictedAccessScopes" not in sent_query
+
+
+@patch("shopifyql.client.requests.Session")
 def test_query_wrapper_success_parses_table_data(session_cls: MagicMock):
     session = session_cls.return_value
     resp = session.post.return_value
@@ -152,15 +181,15 @@ def test_query_wrapper_success_parses_table_data(session_cls: MagicMock):
 
 
 @patch("shopifyql.client.time.sleep")
-@patch("shopifyql.client.requests.post")
-def test_non_429_http_error_is_raised(req_post: MagicMock, sleep: MagicMock, client):
+@patch("shopifyql.client.requests.Session")
+def test_non_429_http_error_is_raised(session_cls: MagicMock, sleep: MagicMock, client):
     import requests
 
     resp = MagicMock()
     resp.raise_for_status.side_effect = requests.exceptions.HTTPError(
         response=SimpleNamespace(status_code=500)
     )
-    req_post.return_value = resp
+    session_cls.return_value.__enter__.return_value.post.return_value = resp
 
     with pytest.raises(requests.exceptions.HTTPError):
         client.graphql_query("q")
@@ -199,7 +228,7 @@ def test_query_default_returns_records(session_cls: MagicMock):
         "columns": [
             {"name": "col1", "dataType": "INTEGER", "displayName": "Col 1"},
         ],
-        "rows": [[1], [2]],
+        "rows": [{"col1": 1}, {"col1": 2}],
     }
     payload = {"data": {"shopifyqlQuery": {"tableData": table}}}
     resp.json.return_value = payload
@@ -226,7 +255,10 @@ def test_query_pandas_returns_dataframe_with_dtypes(session_cls: MagicMock):
             {"name": "col_int", "dataType": "INTEGER", "displayName": "Col Int"},
             {"name": "col_str", "dataType": "STRING", "displayName": "Col Str"},
         ],
-        "rows": [[1, "a"], [2, "b"]],
+        "rows": [
+            {"col_int": 1, "col_str": "a"},
+            {"col_int": 2, "col_str": "b"},
+        ],
     }
     payload = {"data": {"shopifyqlQuery": {"tableData": table}}}
     resp.json.return_value = payload
@@ -254,7 +286,10 @@ def test_query_polars_returns_dataframe_with_schema(session_cls: MagicMock):
             {"name": "col_int", "dataType": "INTEGER", "displayName": "Col Int"},
             {"name": "col_str", "dataType": "STRING", "displayName": "Col Str"},
         ],
-        "rows": [[1, "a"], [2, "b"]],
+        "rows": [
+            {"col_int": 1, "col_str": "a"},
+            {"col_int": 2, "col_str": "b"},
+        ],
     }
     payload = {"data": {"shopifyqlQuery": {"tableData": table}}}
     resp.json.return_value = payload
@@ -267,3 +302,34 @@ def test_query_polars_returns_dataframe_with_schema(session_cls: MagicMock):
     # Schema should reflect types mapping
     assert df.schema.get("col_int") == pl.Int64
     assert df.schema.get("col_str") == pl.String
+
+
+@patch("shopifyql.client.requests.Session")
+def test_query_polars_types_a_column_whose_first_rows_are_null(session_cls: MagicMock):
+    pl = pytest.importorskip("polars")
+
+    session = session_cls.return_value
+    resp = session.post.return_value
+    resp.raise_for_status.return_value = None
+
+    rows = [{"gross_margin": None} for _ in range(150)] + [{"gross_margin": "0.5"}]
+    table = {
+        "columns": [
+            {
+                "name": "gross_margin",
+                "dataType": "PERCENT",
+                "displayName": "Gross margin",
+            },
+        ],
+        "rows": rows,
+    }
+    payload = {"data": {"shopifyqlQuery": {"tableData": table}}}
+    resp.json.return_value = payload
+
+    c = ShopifyQLClient(shop="s", access_token="t")
+    with c:
+        df = c.query_polars("from sales show gross_margin")
+
+    assert df.schema.get("gross_margin") == pl.Float64
+    assert df["gross_margin"].to_list()[-1] == 0.5
+    assert df["gross_margin"].null_count() == 150

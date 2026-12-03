@@ -1,14 +1,21 @@
 import logging
 import os
+import secrets
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
 
+from ._shop import normalize_shop
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_AUTO_CLOSE_DELAY = 2
+DEFAULT_CALLBACK_TIMEOUT = 300
+CALLBACK_REQUEST_TIMEOUT = 10
+TOKEN_REQUEST_TIMEOUT = 30
 HTML_AUTH_SUCCESS = """
     <!DOCTYPE html>
     <html>
@@ -82,7 +89,7 @@ class ShopifyAuthenticator:
     Authenticate with Shopify using OAuth2.
 
     Args:
-        shop: Shopify shop name
+        shop: Shopify shop name, or its ``*.myshopify.com`` host
         key: Shopify API key
         secret: Shopify API secret
         port: Port to use for the local server
@@ -97,29 +104,51 @@ class ShopifyAuthenticator:
     def authenticate(
         self,
         auto_close_delay: int = DEFAULT_AUTO_CLOSE_DELAY,
+        timeout: float = DEFAULT_CALLBACK_TIMEOUT,
     ) -> str | None:
         """
         Authenticate with Shopify using OAuth2.
 
+        The local callback server accepts only a request that carries the random
+        ``state`` of this call, and stops waiting after ``timeout`` seconds.
+
         Args:
             auto_close_delay: Delay in seconds to close the browser
+            timeout: Seconds to wait for the authorization callback
 
         Returns:
             Access token
+
+        Raises:
+            ValueError: If the key, the secret or the shop is missing, or the shop is
+                not a valid shop name or myshopify.com host
         """
         if not self._key or not self._secret or not self._shop:
             raise ValueError("Shopify API key, secret, and shop are required")
 
+        shop_origin = f"https://{normalize_shop(self._shop)}.myshopify.com"
+
         REDIRECT_URI = f"http://localhost:{self._port}/callback"
 
-        auth_data = {"code": None}
+        state = secrets.token_urlsafe(32)
+        auth_data = {"code": None, "received": False}
 
         class ShopifyCallbackHandler(BaseHTTPRequestHandler):
+            timeout = CALLBACK_REQUEST_TIMEOUT
+
             def do_GET(handler_self):
-                query = urlparse(handler_self.path).query
-                params = parse_qs(query)
+                url = urlparse(handler_self.path)
+                params = parse_qs(url.query)
+                received_state = params.get("state", [""])[0]
+
+                if url.path != "/callback" or not secrets.compare_digest(
+                    received_state.encode(), state.encode()
+                ):
+                    handler_self.send_error(400)
+                    return
 
                 auth_data["code"] = params.get("code", [None])[0]
+                auth_data["received"] = True
 
                 handler_self.send_response(200)
                 handler_self.send_header("Content-type", "text/html")
@@ -137,15 +166,26 @@ class ShopifyAuthenticator:
         auth_params = {
             "client_id": self._key,
             "redirect_uri": REDIRECT_URI,
-            "state": "nonce",
+            "state": state,
         }
 
-        authorization_url = f"https://{self._shop}.myshopify.com/admin/oauth/authorize?{urlencode(auth_params)}"
-
-        webbrowser.open(authorization_url)
+        authorization_url = (
+            f"{shop_origin}/admin/oauth/authorize?{urlencode(auth_params)}"
+        )
 
         server = HTTPServer(("localhost", self._port), ShopifyCallbackHandler)
-        server.handle_request()
+        try:
+            webbrowser.open(authorization_url)
+
+            deadline = time.monotonic() + timeout
+            while not auth_data["received"]:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                server.timeout = remaining
+                server.handle_request()
+        finally:
+            server.server_close()
 
         auth_code = auth_data["code"]
 
@@ -162,8 +202,10 @@ class ShopifyAuthenticator:
         }
 
         token_response = requests.post(
-            f"https://{self._shop}.myshopify.com/admin/oauth/access_token",
+            f"{shop_origin}/admin/oauth/access_token",
             json=token_data,
+            timeout=TOKEN_REQUEST_TIMEOUT,
+            allow_redirects=False,
         )
 
         if token_response.status_code == 200:

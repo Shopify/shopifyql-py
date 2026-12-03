@@ -13,38 +13,39 @@ By participating in this project, you agree to abide by our [Code of Conduct](./
 
 This project targets Python 3.11+.
 
-Using uv:
+Using uv (the `test` and `lint` dependency groups hold pytest, ruff and pyright; uv also installs the default `dev` group):
 
 ```bash
 uv venv
-uv sync --group dev
+uv sync --group test --group lint
 ```
 
-Using pip:
+Using pip (pip 25.1 or later, for `--group`):
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e .[dev]
+pip install -e . --group test --group lint
 ```
 
 ## Testing
 
 ```bash
-pytest -q
+uv run pytest -q  # or `pytest -q` in the activated virtualenv
 ```
 
 ## Linting & type checking
 
 ```bash
-ruff check .
-pyright
+uv run ruff check .  # or `ruff check .` in the activated virtualenv
+uv run pyright  # or `pyright` in the activated virtualenv
 ```
 
 ## Release process
 
 - We follow semantic versioning.
-- Maintainers will publish releases to PyPI.
+- A release changes the version in `pyproject.toml` and adds its entry to `CHANGELOG.md`.
+- A maintainer publishes the release from `main` with the `Publish to PyPI` workflow (`.github/workflows/publish.yml`). The workflow builds the sdist and the wheel and uploads them with [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/), so nobody holds a PyPI token. PyPI shows where each file was built.
 
 ## License
 
