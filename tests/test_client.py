@@ -333,3 +333,39 @@ def test_query_polars_types_a_column_whose_first_rows_are_null(session_cls: Magi
     assert df.schema.get("gross_margin") == pl.Float64
     assert df["gross_margin"].to_list()[-1] == 0.5
     assert df["gross_margin"].null_count() == 150
+
+
+@pytest.mark.parametrize(
+    "data_type", ["TIMESTAMP", "HOUR_TIMESTAMP", "MINUTE_TIMESTAMP", "SECOND_TIMESTAMP"]
+)
+def test_pandas_timestamp_offsets(data_type):
+    pd = pytest.importorskip("pandas")
+    from shopifyql.results import ShopifyQLPandasResult
+
+    table = {
+        "columns": [{"name": "time", "dataType": data_type}],
+        "rows": [
+            {"time": "2026-11-01T01:00:00-04:00"},
+            {"time": "2026-11-01T01:00:00-05:00"},
+            {"time": None},
+        ],
+    }
+    df = ShopifyQLPandasResult.from_table_data(table)
+
+    assert str(df["time"].dtype) == "datetime64[ns]"
+    assert df["time"].iloc[0] == pd.Timestamp("2026-11-01 05:00")
+    assert df["time"].iloc[1] == pd.Timestamp("2026-11-01 06:00")
+    assert pd.isna(df["time"].iloc[2])
+
+
+def test_pandas_date_only_stays_naive():
+    pd = pytest.importorskip("pandas")
+    from shopifyql.results import ShopifyQLPandasResult
+
+    df = ShopifyQLPandasResult.from_table_data(
+        {
+            "columns": [{"name": "day", "dataType": "DAY_TIMESTAMP"}],
+            "rows": [{"day": "2026-05-01"}],
+        }
+    )
+    assert df["day"].iloc[0] == pd.Timestamp("2026-05-01")
