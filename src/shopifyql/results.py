@@ -134,7 +134,6 @@ class ShopifyQLPolarsResult(ShopifyQLResult):
             "MONTH_OF_YEAR": pl.Int64,
             "WEEK_OF_YEAR": pl.Int64,
             "IDENTITY": pl.String,
-            # ARRAY intentionally omitted to allow inference for heterogeneous data
             "MILLISECOND_DURATION": pl.Duration(time_unit="ns"),
             "SECOND_DURATION": pl.Duration(time_unit="ns"),
             "MINUTE_DURATION": pl.Duration(time_unit="ns"),
@@ -147,9 +146,10 @@ class ShopifyQLPolarsResult(ShopifyQLResult):
         for column in columns:
             column_name = str(column.get("name", ""))
             shopifyql_type = str(column.get("dataType", "")).upper()
-            polars_dtype = dtype_map.get(shopifyql_type)
-            if column_name and polars_dtype is not None:
-                polars_dtypes[column_name] = polars_dtype
+            # Omitting a field drops it from dictionary rows. None requests
+            # inference for ARRAY and any types not yet in the map.
+            if column_name:
+                polars_dtypes[column_name] = dtype_map.get(shopifyql_type)
         return polars_dtypes
 
     @classmethod

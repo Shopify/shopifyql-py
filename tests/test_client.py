@@ -304,6 +304,26 @@ def test_query_polars_returns_dataframe_with_schema(session_cls: MagicMock):
     assert df.schema.get("col_str") == pl.String
 
 
+def test_polars_preserves_inferred_columns():
+    pl = pytest.importorskip("polars")
+    from shopifyql.results import ShopifyQLPolarsResult
+
+    table = {
+        "columns": [
+            {"name": "tags", "dataType": "ARRAY"},
+            {"name": "count", "dataType": "INTEGER"},
+            {"name": "extra", "dataType": "UNKNOWN"},
+        ],
+        "rows": [{"tags": ["a", "b"], "count": 2, "extra": "value"}],
+    }
+    df = ShopifyQLPolarsResult.from_table_data(table)
+
+    assert df.columns == ["tags", "count", "extra"]
+    assert df["tags"].to_list() == [["a", "b"]]
+    assert df.schema["count"] == pl.Int64
+    assert df["extra"].to_list() == ["value"]
+
+
 @patch("shopifyql.client.requests.Session")
 def test_query_polars_types_a_column_whose_first_rows_are_null(session_cls: MagicMock):
     pl = pytest.importorskip("polars")
