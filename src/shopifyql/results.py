@@ -92,6 +92,12 @@ class ShopifyQLPandasResult(ShopifyQLResult):
         data_types = cls._pandas_dtypes_from_columns(table_data["columns"])
         column_names = [str(c.get("name", "")) for c in table_data["columns"]]
         df = pd.DataFrame(table_data["rows"], columns=column_names)
+        # Normalize offsets before casting to the existing timezone-naive dtype.
+        for name, dtype in data_types.items():
+            if dtype == "datetime64[ns]":
+                df[name] = pd.to_datetime(
+                    df[name], format="ISO8601", utc=True
+                ).dt.tz_localize(None)
         return df.astype(data_types)
 
 
