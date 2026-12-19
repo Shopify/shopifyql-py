@@ -176,8 +176,8 @@ class ShopifyQLClient:
         while True:
             try:
                 # Gate requests using the fixed-window rate limiter
-                wait_seconds = self._rate_limiter.acquire()
-                if wait_seconds > 0:
+                # A wait does not reserve a permit in the next window.
+                while (wait_seconds := self._rate_limiter.acquire()) > 0:
                     # Add jitter to the wait time to avoid thundering herd
                     jitter_ms = random.randint(100, 500)
                     time.sleep(wait_seconds + (jitter_ms / 1000.0))
